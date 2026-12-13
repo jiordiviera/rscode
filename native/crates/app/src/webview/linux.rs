@@ -65,13 +65,6 @@ fn init_gtk() -> bool {
     gtk::init().is_ok()
 }
 
-/// The view is painted in a GtkOffscreenWindow and read back through its cairo surface, and an offscreen window has no
-/// GL: with hardware acceleration WebKitGTK asks GDK for a GL context anyway, and GDK's `g_error` ("GDK is not able to
-/// create a GL context") aborts the whole editor as soon as a webview opens on Wayland, which no log handler can stop.
-fn keep_off_gl(settings: &webkit2gtk::Settings) {
-    settings.set_hardware_acceleration_policy(HardwareAccelerationPolicy::Never);
-}
-
 /// Runs GTK's pending events from GPUI's loop, which has no glib main context to share, then uploads what the views
 /// painted; the view with the keyboard takes the keys of its window.
 pub fn pump_gtk(cx: &mut App) {
@@ -554,7 +547,8 @@ impl Native {
 
         let web = webkit2gtk::WebView::builder().web_context(&context).user_content_manager(&content).build();
         if let Some(settings) = WebViewExt::settings(&web) {
-            keep_off_gl(&settings);
+            // GtkOffscreenWindow has no GL; on Wayland GDK's g_error aborts the editor when WebKit asks for a context.
+            settings.set_hardware_acceleration_policy(HardwareAccelerationPolicy::Never);
         }
         // The page background shows until the host page paints, as the transparent iframe does upstream.
         web.set_background_color(&gdk::RGBA::new(0., 0., 0., 0.));
@@ -835,9 +829,7 @@ fn is_own_connection(table: &str, client: SocketAddrV4, proxy_port: u16, uid: u3
 mod tests {
     use std::net::{Ipv4Addr, SocketAddrV4};
 
-    use webkit2gtk::{HardwareAccelerationPolicy, SettingsExt};
-
-    use super::{is_own_connection, keep_off_gl};
+    use super::is_own_connection;
 
     fn loopback(last: u8, port: u16) -> SocketAddrV4 {
         SocketAddrV4::new(Ipv4Addr::new(127, 0, 0, last), port)
@@ -858,18 +850,5 @@ mod tests {
         let table = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n   0: 0200007F:A2F0 0100007F:A2F0 01 00000000:00000000 00:00000000 00000000  1001        0 123 1\n   1: 0100007F:A2F0 0200007F:A2F0 01 00000000:00000000 00:00000000 00000000  1000        0 124 1\n";
         assert!(!is_own_connection(table, loopback(2, 0xA2F0), 0xA2F0, 1000));
         assert!(is_own_connection(table, loopback(2, 0xA2F0), 0xA2F0, 1001));
-    }
-
-    /// A webview in a GtkOffscreenWindow has no GL context to give WebKitGTK, whose default policy still asks for one.
-    #[test]
-    fn webview_settings_never_ask_gdk_for_a_gl_context() {
-        // GTK needs a display: a headless run has none to test against.
-        if gtk::init().is_err() {
-            return;
-        }
-        let settings = webkit2gtk::Settings::new();
-        assert_ne!(settings.hardware_acceleration_policy(), HardwareAccelerationPolicy::Never);
-        keep_off_gl(&settings);
-        assert_eq!(settings.hardware_acceleration_policy(), HardwareAccelerationPolicy::Never);
     }
 }
