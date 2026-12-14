@@ -55,6 +55,32 @@ pub fn show_open_dialog(dialog: FileDialog, cx: &App) -> oneshot::Receiver<Vec<P
     gpui_prompt(picked, cx, |picked| picked.unwrap_or_default())
 }
 
+/// The portal's answer to the open dialog, for a caller that tells a failure from a cancel: `Err` when no chooser could
+/// show (no xdg-desktop-portal backend runs), where `show_open_dialog` reads it as nothing picked.
+#[cfg(target_os = "linux")]
+pub fn try_show_open_dialog(dialog: FileDialog, cx: &App) -> oneshot::Receiver<anyhow::Result<Vec<PathBuf>>> {
+    let picked = linux::prompt_for_paths(dialog, cx);
+    let (sender, receiver) = oneshot::channel();
+    let open = crate::dialog::OpenDialog::new();
+    cx.foreground_executor()
+        .spawn(async move {
+            let picked = portal_picked(picked.await);
+            drop(open);
+            let _ = sender.send(picked);
+        })
+        .detach();
+    receiver
+}
+
+/// A cancelled chooser, or the same dialog already showing for this window, picked nothing; a failure stays one.
+#[cfg(target_os = "linux")]
+fn portal_picked(answer: Result<anyhow::Result<Option<Vec<PathBuf>>>, oneshot::Canceled>) -> anyhow::Result<Vec<PathBuf>> {
+    match answer {
+        Ok(picked) => picked.map(Option::unwrap_or_default),
+        Err(oneshot::Canceled) => Ok(Vec::new()),
+    }
+}
+
 /// The picked path, `None` when cancelled or when the same dialog already shows for this window.
 pub fn show_save_dialog(dialog: FileDialog, cx: &App) -> oneshot::Receiver<Option<PathBuf>> {
     #[cfg(target_os = "macos")]
@@ -81,7 +107,14 @@ fn gpui_prompt<P: 'static, T: 'static>(picked: oneshot::Receiver<anyhow::Result<
     let open = crate::dialog::OpenDialog::new();
     cx.foreground_executor()
         .spawn(async move {
-            let picked = picked.await.ok().and_then(Result::ok).flatten();
+            let picked = match picked.await {
+                Ok(Ok(picked)) => picked,
+                Ok(Err(error)) => {
+                    eprintln!("[DialogMainService]: the file dialog failed: {error:#}");
+                    None
+                }
+                Err(_) => None,
+            };
             drop(open);
             let _ = sender.send(map(picked));
         })
@@ -189,5 +222,16 @@ mod tests {
         assert!(FileDialogLock::acquire(None, &dialog).is_some() && FileDialogLock::acquire(None, &dialog).is_some());
         drop(lock);
         assert!(FileDialogLock::acquire(Some(1), &dialog).is_some());
+    }
+
+    /// With no xdg-desktop-portal backend the request fails: that is no cancel, or Open Folder does nothing.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_portal_failure_is_not_a_cancel() {
+        let picked = |answer| portal_picked(answer).map_err(|error| error.to_string());
+        assert_eq!(picked(Ok(Ok(Some(vec!["/home".into()])))), Ok(vec![PathBuf::from("/home")]));
+        assert_eq!(picked(Ok(Ok(None))), Ok(Vec::new()));
+        assert_eq!(picked(Err(oneshot::Canceled)), Ok(Vec::new()));
+        assert_eq!(picked(Ok(Err(anyhow::anyhow!("no portal")))), Err("no portal".to_owned()));
     }
 }

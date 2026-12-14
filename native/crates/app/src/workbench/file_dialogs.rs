@@ -101,7 +101,7 @@ impl Workbench {
             dialog.filters = vec![(WORKSPACE_FILTER.0.into(), vec![WORKSPACE_FILTER.1.into()])];
         }
         if !self.uses_simple_file_dialog() {
-            return file_dialog::show_open_dialog(dialog, cx);
+            return self.native_open_dialog(dialog, cx);
         }
         // The `*Simplified` picks: one resource, their own titles and workspace filter name.
         let title = match pick {
@@ -141,8 +141,34 @@ impl Workbench {
         }
         match self.uses_simple_file_dialog() {
             true => self.simple_file_dialog(dialog, false, cx),
-            false => file_dialog::show_open_dialog(dialog, cx),
+            false => self.native_open_dialog(dialog, cx),
         }
+    }
+
+    /// The native open dialog. On Linux a portal that cannot show a chooser (no xdg-desktop-portal backend runs) falls
+    /// back to the simple dialog: its error alone would read as a cancel and Open Folder would do nothing.
+    fn native_open_dialog(&mut self, dialog: FileDialog, cx: &mut Context<Self>) -> oneshot::Receiver<Vec<PathBuf>> {
+        #[cfg(target_os = "linux")]
+        if !cfg!(test) {
+            let portal = file_dialog::try_show_open_dialog(dialog.clone(), cx);
+            let (sender, receiver) = oneshot::channel();
+            cx.spawn(async move |workbench, cx| {
+                let paths = match portal.await {
+                    Ok(Ok(paths)) => paths,
+                    Ok(Err(error)) => {
+                        eprintln!("[DialogMainService]: the file dialog failed, showing the simple dialog: {error:#}");
+                        let simple = FileDialog { multiple: false, button_label: None, ..dialog };
+                        let Ok(picked) = workbench.update(cx, |workbench, cx| workbench.simple_file_dialog(simple, false, cx)) else { return };
+                        picked.await.unwrap_or_default()
+                    }
+                    Err(_) => Vec::new(),
+                };
+                let _ = sender.send(paths);
+            })
+            .detach();
+            return receiver;
+        }
+        file_dialog::show_open_dialog(dialog, cx)
     }
 
     /// fileDialogService.ts `showSaveDialog`, at the default file path unless `dialog` names one.
