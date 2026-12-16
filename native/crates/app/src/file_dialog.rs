@@ -45,10 +45,6 @@ pub fn show_open_dialog(dialog: FileDialog, cx: &App) -> oneshot::Receiver<Vec<P
     if !cfg!(test) {
         return windows::show_open_dialog(dialog, cx);
     }
-    #[cfg(target_os = "linux")]
-    if !cfg!(test) {
-        return gpui_prompt(linux::prompt_for_paths(dialog, cx), cx, |picked| picked.unwrap_or_default());
-    }
     // labels.ts `mnemonicButtonLabel` on Linux: `&&` marks the mnemonic as GTK's `_`.
     let prompt = dialog.button_label.map(|label| label.replace("&&", "_").into());
     let picked = cx.prompt_for_paths(PathPromptOptions { files: dialog.files, directories: dialog.folders, multiple: dialog.multiple, prompt });
@@ -72,7 +68,7 @@ pub fn try_show_open_dialog(dialog: FileDialog, cx: &App) -> oneshot::Receiver<a
     receiver
 }
 
-/// A cancelled chooser, or the same dialog already showing for this window, picked nothing; a failure stays one.
+/// A cancelled chooser or a dropped sender returns no paths. Portal errors reach the caller.
 #[cfg(target_os = "linux")]
 fn portal_picked(answer: Result<anyhow::Result<Option<Vec<PathBuf>>>, oneshot::Canceled>) -> anyhow::Result<Vec<PathBuf>> {
     match answer {
