@@ -519,3 +519,25 @@ fn applying_an_action_that_needs_resolving_sends_a_cancellation_token(cx: &mut T
     let resolve = sent.iter().find(|message| message.method == "$resolveCodeAction").unwrap_or_else(|| panic!("the action is resolved: {methods:?}"));
     assert!(resolve.cancellable, "$resolveCodeAction receives a CancellationToken");
 }
+
+#[gpui::test]
+fn resolving_actions_for_the_execute_provider_command_sends_a_cancellation_token(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = open("let x\n", cx);
+    workbench.update(cx, |workbench, _| {
+        workbench.language_features.unregister(7);
+        workbench.language_features.register(REGISTER, vec![json!(7), json!("*"), json!({}), json!("test"), json!("test.ext"), json!(true)]);
+    });
+    // The automatic request opening the file is answered with nothing, so only the command's own requests are left.
+    answer(&receiver, json!([]), cx);
+    receiver.try_iter().for_each(drop);
+    let uri = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().uri());
+    let range = json!({ "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 1 });
+    workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("_executeCodeActionProvider", vec![uri, range, Value::Null, json!(1)], window, cx));
+    cx.run_until_parked();
+    let unresolved = json!({ "title": "Add a", "kind": "quickfix", "cacheId": [1, 0] });
+    answer(&receiver, json!([unresolved]), cx);
+    let sent: Vec<HostMessage> = receiver.try_iter().collect();
+    let methods: Vec<&str> = sent.iter().map(|message| message.method).collect();
+    let resolve = sent.iter().find(|message| message.method == "$resolveCodeAction").unwrap_or_else(|| panic!("the action is resolved: {methods:?}"));
+    assert!(resolve.cancellable, "$resolveCodeAction receives a CancellationToken");
+}
